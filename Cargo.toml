@@ -1,6 +1,6 @@
 [package]
 name = "zentinel-agent-bot-management"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 authors = ["Raskell <hello@raskell.io>"]
 description = "Bot detection and management agent for Zentinel proxy"
@@ -12,7 +12,7 @@ readme = "README.md"
 
 [dependencies]
 # Zentinel Agent Protocol v2
-zentinel-agent-protocol = { path = "../zentinel/crates/agent-protocol" }
+zentinel-agent-protocol = "0.6.69"
 
 # Async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
@@ -70,7 +70,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 [dev-dependencies]
 tokio-test = "0.4"
 tempfile = "3"
-zentinel-agent-protocol = { path = "../zentinel/crates/agent-protocol" }
+zentinel-agent-protocol = "0.6.69"
 
 [[bin]]
 name = "zentinel-bot-management-agent"
