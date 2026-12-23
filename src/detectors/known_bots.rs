@@ -8,6 +8,10 @@
 use super::{DetectionContext, Detector, DetectorResult};
 use crate::score::BotCategory;
 use async_trait::async_trait;
+use hickory_resolver::config::{ResolverConfig, GOOGLE};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{Resolver, TokioResolver};
 use ipnet::IpNet;
 use moka::future::Cache;
 use regex::Regex;
@@ -15,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
-use trust_dns_resolver::config::{ResolverConfig, ResolverOpts};
-use trust_dns_resolver::TokioAsyncResolver;
 
 /// A known bot definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,7 +58,7 @@ pub struct KnownBotDatabase {
     /// IP to bot verification cache
     verification_cache: Cache<(Option<IpAddr>, String), VerificationResult>,
     /// DNS resolver
-    resolver: TokioAsyncResolver,
+    resolver: TokioResolver,
     /// Whether to verify bot identity
     verify_identity: bool,
 }
@@ -123,8 +125,7 @@ impl KnownBotDatabase {
         };
 
         // Create DNS resolver
-        let resolver =
-            TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
+        let resolver = Self::build_resolver()?;
 
         // Create cache
         let verification_cache = Cache::builder()
@@ -143,8 +144,7 @@ impl KnownBotDatabase {
 
     /// Create with default databases.
     pub async fn with_defaults(verify_identity: bool) -> anyhow::Result<Self> {
-        let resolver =
-            TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
+        let resolver = Self::build_resolver()?;
 
         let verification_cache = Cache::builder()
             .max_capacity(10_000)
@@ -158,6 +158,15 @@ impl KnownBotDatabase {
             resolver,
             verify_identity,
         })
+    }
+
+    /// Resolver for identity checks: Google Public DNS over UDP and TCP.
+    fn build_resolver() -> anyhow::Result<TokioResolver> {
+        Ok(Resolver::builder_with_config(
+            ResolverConfig::udp_and_tcp(&GOOGLE),
+            TokioRuntimeProvider::default(),
+        )
+        .build()?)
     }
 
     fn compile_bot(bot: KnownBot) -> anyhow::Result<CompiledBot> {
@@ -414,12 +423,16 @@ impl KnownBotDatabase {
 
         // Try reverse DNS verification
         if let Some(dns_suffix) = &bot.verify_dns {
-            if let Ok(hostnames) = self.resolver.reverse_lookup(ip).await {
-                for hostname in hostnames.iter() {
+            if let Ok(lookup) = self.resolver.reverse_lookup(ip).await {
+                for record in lookup.answers() {
+                    // The answer can also hold the CNAMEs that led to the PTR record.
+                    let RData::PTR(hostname) = &record.data else {
+                        continue;
+                    };
                     let host = hostname.to_string();
                     if host.ends_with(dns_suffix) || host.ends_with(&format!("{}.", dns_suffix)) {
                         // Forward verify: lookup the hostname and check if it resolves back to the IP
-                        if let Ok(ips) = self.resolver.lookup_ip(&host).await {
+                        if let Ok(ips) = self.resolver.lookup_ip(host.as_str()).await {
                             if ips.iter().any(|resolved_ip| resolved_ip == ip) {
                                 return VerificationResult::Verified(
                                     bot.name.clone(),
