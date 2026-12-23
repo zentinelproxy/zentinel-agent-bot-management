@@ -56,7 +56,7 @@ sha2 = "0.10"
 hex = "0.4"
 
 # DNS lookups for bot verification
-trust-dns-resolver = "0.23"
+hickory-resolver = "0.26.4"
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
