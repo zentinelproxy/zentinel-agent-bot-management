@@ -197,11 +197,15 @@ impl BehavioralAnalyzer {
     ) -> dashmap::mapref::one::RefMut<'_, SessionKey, SessionData> {
         // Check if we need to evict
         if self.sessions.len() >= self.max_sessions {
-            // Remove a random session (simple eviction)
-            if let Some(entry) = self.sessions.iter().next() {
-                let key = entry.key().clone();
-                drop(entry);
-                self.sessions.remove(&key);
+            // Remove a random session (simple eviction).
+            //
+            // The key is picked in its own statement so the iterator, which
+            // holds a read lock on a shard until the end of the statement it
+            // is created in, is gone before `remove` asks for a write lock on
+            // that same shard.
+            let victim = self.sessions.iter().next().map(|e| e.key().clone());
+            if let Some(victim) = victim {
+                self.sessions.remove(&victim);
             }
         }
 
@@ -363,6 +367,46 @@ mod tests {
         let key = SessionKey::from("192.168.1.3".parse::<IpAddr>().unwrap());
         let session = analyzer.sessions.get(&key).unwrap();
         assert_eq!(session.paths_visited.len(), 1, "Should track unique paths");
+    }
+
+    /// Reaching `max_sessions` evicts one session per new client. The
+    /// eviction must finish, and the map must stay within its limit.
+    ///
+    /// Runs on its own thread so a stuck eviction fails the test after a
+    /// time limit instead of hanging the whole test run.
+    #[test]
+    fn eviction_at_the_session_limit_finishes_and_keeps_the_limit() {
+        const MAX_SESSIONS: usize = 2;
+        const CLIENTS: u8 = 20;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let analyzer =
+                BehavioralAnalyzer::new(MAX_SESSIONS, Duration::from_secs(60), 60, 5, 100);
+
+            let mut largest_len = 0;
+            for i in 1..=CLIENTS {
+                let ctx = make_ctx(&format!("10.0.0.{i}"), "/");
+                runtime.block_on(analyzer.analyze(&ctx));
+                largest_len = largest_len.max(analyzer.sessions.len());
+            }
+
+            let newest = SessionKey::from(format!("10.0.0.{CLIENTS}").parse::<IpAddr>().unwrap());
+            let newest_kept = analyzer.sessions.contains_key(&newest);
+            let _ = tx.send((largest_len, newest_kept));
+        });
+
+        let (largest_len, newest_kept) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("evicting a session did not finish within 5 seconds");
+        assert!(
+            largest_len <= MAX_SESSIONS,
+            "session count reached {largest_len}, limit is {MAX_SESSIONS}"
+        );
+        assert!(newest_kept, "the newest client's session should be kept");
     }
 
     #[test]
